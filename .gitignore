@@ -1,0 +1,8 @@
+__pycache__/
+*.bak
+*.bak[0-9]*
+_calc.xlsx
+_proto_calc.xlsx
+_small_calc.xlsx
+_t_*.xlsx
+*.__tmp
