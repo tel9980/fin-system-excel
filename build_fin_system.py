@@ -11,6 +11,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.properties import PageSetupProperties
 from openpyxl.formatting.rule import FormulaRule
 from v7_tables import build_v7_tables
+from v8_tables import build_v8_tables
 from datetime import date as _date
 
 OUT = "财务管理系统原型.xlsx"
@@ -2307,6 +2308,24 @@ CHECKS = [
      ("V7 纳税申报日历：无逾期未报（录入后）",
       '=COUNTIF(纳税申报日历!$F$5:$F$16,"✘*")',
       "0", "有申报期限已过仍未报的税种，逐行看 F 列"),
+     ("V8 存货台账：期初金额合计＝账载存货期初（录入后）",
+      f'=IF(COUNTA(存货台账!$A$5:$A$104)=0,0,ABS(存货台账!$E$105-SUMPRODUCT((科目余额表!$E${TB_FIRST}:$E${TB_LAST}="资产负债表")*(科目余额表!$F${TB_FIRST}:$F${TB_LAST}="存货")*科目余额表!$G${TB_FIRST}:$G${TB_LAST}*科目余额表!$H${TB_FIRST}:$H${TB_LAST})))',
+      "0", "存货台账期初金额与账载存货类期初不一致，检查是否漏录物料或期初金额抄错"),
+     ("V8 存货台账：期末金额合计＝账载存货期末（录入后）",
+      f'=IF(COUNTA(存货台账!$A$5:$A$104)=0,0,ABS(存货台账!$L$105-SUMPRODUCT((科目余额表!$E${TB_FIRST}:$E${TB_LAST}="资产负债表")*(科目余额表!$F${TB_FIRST}:$F${TB_LAST}="存货")*科目余额表!$G${TB_FIRST}:$G${TB_LAST}*科目余额表!$K${TB_FIRST}:$K${TB_LAST})))',
+      "0", "台账期末金额与账载存货期末不一致，检查出库成本或入库金额是否漏记"),
+     ("V8 存货台账：出库成本合计＝营业成本本期借方（录入后）",
+      f'=IF(COUNTA(存货台账!$A$5:$A$104)=0,0,ABS(存货台账!$J$105-SUMPRODUCT((科目余额表!$E${TB_FIRST}:$E${TB_LAST}="利润表")*(科目余额表!$F${TB_FIRST}:$F${TB_LAST}="营业成本")*科目余额表!$I${TB_FIRST}:$I${TB_LAST})))',
+      "0", "出库成本合计与营业成本借方发生不一致，检查成本结转凭证是否按台账金额入账"),
+     ("V8 存货台账：校验列无「✘」",
+      '=COUNTIF(存货台账!$M$5:$M$104,"✘*")',
+      "0", "有物料期末数量或金额为负，检查出库数量/金额是否超出期初+入库"),
+     ("V8 银行余额调节表：调节后两侧相等（未填对账单余额自动豁免）",
+      '=IF(COUNTA(银行余额调节表!$B$6)=0,0,ABS(银行余额调节表!$B$9-银行余额调节表!$B$16))',
+      "0", "调节后银行侧与企业侧不等，检查四类未达账项是否漏填或凭证漏记"),
+     ("V8 发票台账：发票号无重号",
+      '=SUMPRODUCT((发票台账!$A$5:$A$204<>"")*(COUNTIF(发票台账!$A$5:$A$204,发票台账!$A$5:$A$204)>1))',
+      "0", "有重复发票号，检查是否重复登记或跨月重录"),
 ]
 
 r = 5
@@ -2379,9 +2398,9 @@ def apply_view_helpers(wb):
     # 勾稽检查：结论列 F，✔ 绿 / ✘ 红
     chk = wb["勾稽检查"]
     chk.conditional_formatting.add(
-        "F5:F23", FormulaRule(formula=['ISNUMBER(SEARCH("✔",F5))'], fill=grn_fill, font=grn_font))
+        "F5:F36", FormulaRule(formula=['ISNUMBER(SEARCH("✔",F5))'], fill=grn_fill, font=grn_font))
     chk.conditional_formatting.add(
-        "F5:F23", FormulaRule(formula=['ISNUMBER(SEARCH("✘",F5))'], fill=red_fill, font=red_font))
+        "F5:F36", FormulaRule(formula=['ISNUMBER(SEARCH("✘",F5))'], fill=red_fill, font=red_font))
 
     # 自动筛选
     for sheet, ref in (
@@ -2639,15 +2658,15 @@ box(ws_bank, BK_TOT, BK_TOT, 1, 9, B_SUM)
 ws_bank.freeze_panes = "C5"
 ws_bank.auto_filter.ref = f"A{BK_HDR}:I{BK_LAST}"
 
-# ---------------- O6 月末一键结账清单（E0-1 逐月真校验，覆盖全部 26 项勾稽） ----------------
+# ---------------- O6 月末一键结账清单（E0-1 逐月真校验，覆盖全部 32 项勾稽） ----------------
 ws_close = wb.create_sheet("月末结账清单")
 setup_page(ws_close, [12, 11, 13, 13, 13, 13, 16, 16, 44], landscape=False)
-title_row(ws_close, "月末一键结账清单（逐月自动体检，26 项勾稽总闸门）", 9,
-          "★ 每月一行：B–F 列按当月日期逐月统计（不再是 12 个月同一条）；G 列是全账 26 项勾稽总闸门。全部满足后执行：锁账 → 另存 YYYY-MM_归档.xlsx → 只读保存。本清单不代替审批。")
-for i, h in enumerate(["会计期间", "凭证笔数", "借贷差额", "凭证✘", "核销✘", "银行未达✘", "全账勾稽(26项)", "结账状态", "操作提示"], start=1):
+title_row(ws_close, "月末一键结账清单（逐月自动体检，32 项勾稽总闸门）", 9,
+          "★ 每月一行：B–F 列按当月日期逐月统计（不再是 12 个月同一条）；G 列是全账 32 项勾稽总闸门。全部满足后执行：锁账 → 另存 YYYY-MM_归档.xlsx → 只读保存。本清单不代替审批。")
+for i, h in enumerate(["会计期间", "凭证笔数", "借贷差额", "凭证✘", "核销✘", "银行未达✘", "全账勾稽(32项)", "结账状态", "操作提示"], start=1):
     c = ws_close.cell(row=4, column=i, value=h)
     c.font, c.fill, c.alignment, c.border = F_HDR, FILL_HDR, CENTER, B_ALL
-CHK_LAST_ROW_FOR_CLOSE = 30   # v7：勾稽检查 26 项，行 5–30
+CHK_LAST_ROW_FOR_CLOSE = 36   # v8：勾稽检查 32 项，行 5–36
 for i in range(12):
     r = 5 + i
     ws_close.cell(row=r, column=1, value=f"2026-{i+1:02d}").font = F_ITEM
@@ -2675,9 +2694,9 @@ for i in range(12):
     c = ws_close.cell(row=r, column=6,
                       value=f'=COUNTIFS(银行流水对账!$B${BK_FIRST}:$B${BK_LAST},">="&{b},银行流水对账!$B${BK_FIRST}:$B${BK_LAST},"<="&{e},银行流水对账!$H${BK_FIRST}:$H${BK_LAST},"✘*")')
     c.font, c.number_format, c.alignment = F_ITEM, NUM0, CENTER
-    # G 全账 26 项勾稽总闸门（诚实标注为全账口径，不做假逐月）
+    # G 全账 32 项勾稽总闸门（诚实标注为全账口径，不做假逐月）
     c = ws_close.cell(row=r, column=7,
-                      value=f'=IF(COUNTIF(勾稽检查!$F$5:$F${CHK_LAST_ROW_FOR_CLOSE},"✔*")=26,"✔ 26/26 全通过","✘ "&(26-COUNTIF(勾稽检查!$F$5:$F${CHK_LAST_ROW_FOR_CLOSE},"✔*"))&" 项未过")')
+                      value=f'=IF(COUNTIF(勾稽检查!$F$5:$F${CHK_LAST_ROW_FOR_CLOSE},"✔*")=32,"✔ 32/32 全通过","✘ "&(32-COUNTIF(勾稽检查!$F$5:$F${CHK_LAST_ROW_FOR_CLOSE},"✔*"))&" 项未过")')
     c.font, c.alignment = F_SUM, CENTER
     # H 结账状态：当月具体项 + 全账勾稽同时满足
     c = ws_close.cell(row=r, column=8,
@@ -2782,9 +2801,9 @@ from openpyxl.styles import Protection
 
 def apply_phase_one(wb):
     nav_groups = [
-        ("① 录入", ["使用流程", "科目表", "凭证分录", "字典", "凭证生成器", "工资台账", "固定资产卡片", "发票台账", "报销台账"]),
+        ("① 录入", ["使用流程", "科目表", "凭证分录", "字典", "凭证生成器", "工资台账", "固定资产卡片", "发票台账", "报销台账", "存货台账", "增值税测算"]),
         ("② 往来", ["应收台账", "应付台账", "核销记录", "往来汇总", "合同配对", "合同净额列示", "往来对账单", "催款清单"]),
-        ("③ 对账", ["凭证附件索引", "银行流水对账", "税费台账", "申报口径桥接"]),
+        ("③ 对账", ["凭证附件索引", "银行流水对账", "税费台账", "申报口径桥接", "银行余额调节表"]),
         ("④ 结账", ["期间表", "期间快照", "月末结账清单", "年度衔接表", "日记账", "预算执行", "纳税申报日历"]),
         ("⑤ 报表", ["科目余额表", "报表取数", "资产负债表", "利润表", "现金流量表", "所有者权益变动表", "主要财务指标", "间接法补充资料", "期间对比"]),
         ("⑥ 检查", ["勾稽检查", "准则口径提示", "凭证模板", "坏账准备计算", "图表_经营趋势", "图表_资产负债结构", "图表_应收账龄", "图表_指标雷达"]),
@@ -2802,7 +2821,7 @@ def apply_phase_one(wb):
     setup_page(dash, [16, 18, 18, 18, 18, 42], landscape=False)
     title_row(dash, "财务管理系统 · 导航仪表盘", 6,
               "★ 先看状态灯，再点表名跳转。录入→往来→对账→结账→报表→检查，按顺序操作。黄格=可录入，绿格=公式勿改。")
-    dash["A3"], dash["B3"] = "总状态灯", "=勾稽检查!A32"
+    dash["A3"], dash["B3"] = "总状态灯", "=勾稽检查!A38"
     dash["A3"].font, dash["B3"].font = F_SUM, F_SUM
     dash.merge_cells("B3:F3")
     dash["B3"].fill = FILL_OK
@@ -2845,7 +2864,8 @@ def apply_phase_one(wb):
     # E1-3 冻结补齐 + 打印区域
     print_area = {
         "资产负债表": "A1:F55", "利润表": "A1:D25", "现金流量表": "A1:D47",
-        "勾稽检查": "A1:F32", "月末结账清单": "A1:I16", "主要财务指标": "A1:G39",
+        "勾稽检查": "A1:F38", "月末结账清单": "A1:I16", "主要财务指标": "A1:G39",
+        "存货台账": "A1:M105", "增值税测算": "A1:D53", "银行余额调节表": "A1:D22",
         "期间对比": "A1:H12", "凭证模板": "A1:H24", "准则口径提示": "A1:E12",
         "申报口径桥接": "A1:H12", "年度衔接表": "A1:F124",
     }
@@ -2880,7 +2900,7 @@ def apply_phase_one(wb):
         "凭证附件索引": ["A5:G504"],
         "银行流水对账": ["A5:G404"],
         "申报口径桥接": ["E5:E10"],
-        "日常任务清单": ["D5:D19"],
+        "日常任务清单": ["D5:D22"],
         "凭证生成器": ["C5:C7", "E5:E7", "G5:G7"],
         "工资台账": ["A17:F66", "C5:C10", "E6:G12"],
         "固定资产卡片": ["A5:G54", "L5:M54"],
@@ -2891,6 +2911,9 @@ def apply_phase_one(wb):
         "往来对账单": ["B4"],
         "催款清单": ["H5:K104"],
         "纳税申报日历": ["A5:E16", "G5:G16"],
+        "存货台账": ["A5:H104"],
+        "增值税测算": ["B7:B11", "B28"],
+        "银行余额调节表": ["B6:B8", "B14:B15"],
     }
     def in_ranges(ws_title, row, col):
         for rng in INPUT_RANGES.get(ws_title, []):
@@ -3000,7 +3023,10 @@ def apply_phase_one(wb):
         ("每月", "期间表状态更新", "财务负责人", "待办", "月末", "期间表", "核对完成后锁账"),
         ("每月", "税费台账与申报桥接", "财务负责人", "待办", "申报期", "税费台账/申报口径桥接", "账载与申报差异填 E 列"),
         ("每月", "月末一键结账体检", "财务负责人", "待办", "月末", "月末结账清单", "全部 ✔ 后归档"),
-        ("每月", "勾稽检查 26 项", "财务负责人", "待办", "月末", "勾稽检查", "任一 ✘ 先排查再结账"),
+        ("每月", "勾稽检查 32 项", "财务负责人", "待办", "月末", "勾稽检查", "任一 ✘ 先排查再结账"),
+        ("每月", "存货出库与成本结转", "制单人", "待办", "月末", "存货台账", "填出入库后按建议凭证结转，跌价准备同步结转"),
+        ("每月", "银行存款余额调节", "制单人", "待办", "月末", "银行余额调节表", "四类未达账项填完，两侧必须相等"),
+        ("每月", "报税前增值税测算", "财务负责人", "待办", "申报期", "增值税测算", "销项分档、进项认证、附加税费，与申报表核对"),
         ("每月", "凭证生成器出分录建议", "制单人", "待办", "月中", "凭证生成器", "选业务类型填金额，复制建议到凭证分录"),
         ("每月", "工资个税累计预扣", "财务负责人", "待办", "发薪前", "工资台账", "维护累计专项扣除与级距参数"),
         ("每月", "固定资产折旧计提", "制单人", "待办", "月末", "固定资产卡片", "核对月折旧额与费用科目"),
@@ -3036,6 +3062,7 @@ def apply_phase_one(wb):
         ("工作表保护", "保护已启用：仅黄色输入格可编辑，绿色公式格已锁定并隐藏公式。如需调整结构，请在副本上取消保护。"),
         ("容量上限", "凭证分录默认 800 行，顶部实时显示余量；接近上限时请先归档再换下一年文件。上限可在 C12 调整。"),
         ("v7 高效台账", "凭证生成器/工资台账/固定资产卡片/发票台账/报销台账/日记账/预算执行/往来对账单/催款清单/纳税申报日历共 10 张表：只算数+出凭证建议，不直接写凭证。"),
+        ("v8 算账三表", "存货台账（月末一次加权平均成本结转）/增值税测算（销项分档+进项认证+附加税费）/银行余额调节表（四类未达账项）：三张都是底稿，只算数不写凭证；勾稽由 26 项扩至 32 项。"),
         ("导航", "每张表顶部都有「← 返回主页」按钮，点一下回到导航仪表盘；按钮不进打印区，不影响出表。"),
         ("边界", "本系统不做多账套、跨文件实时链接、字段级审计日志、实时银行接口与自动申报。详见 v5/v6/v7 优化方案说明。"),
     ]
@@ -3058,13 +3085,18 @@ build_v7_tables(wb, {
     "TB_FIRST": TB_FIRST, "TB_LAST": TB_LAST,
     "JV_FIRST": JV_FIRST, "JV_LAST": JV_LAST,
 })
+build_v8_tables(wb, {
+    "P_START": P_START, "P_END": P_END,
+    "TB_FIRST": TB_FIRST, "TB_LAST": TB_LAST,
+    "JV_FIRST": JV_FIRST, "JV_LAST": JV_LAST,
+})
 apply_view_helpers(wb)
 apply_extra_dv(wb)
 apply_phase_one(wb)
 
 # ---------------------------------------------------------------- 收尾
 wb.properties.title = "财务管理系统原型（凭证驱动）"
-wb.properties.subject = "凭证录入 / 多对多核销 / 应收应付 / 三大报表 / 一人财务台账 / 26 项勾稽"
+wb.properties.subject = "凭证录入 / 多对多核销 / 应收应付 / 三大报表 / 一人财务台账 / 32 项勾稽"
 wb.properties.creator = "财务管理系统原型"
 wb.properties.description = "以记账凭证为唯一数据源，自动生成科目余额表、三大报表与应收应付账龄"
 
