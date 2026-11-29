@@ -4,6 +4,7 @@ v8 一人财务高效工作 · 新增业务表模块（T12 存货 / T13 增值�
 由 build_fin_system.py 在 build_v7_tables 之后、apply_view_helpers 之前调用。
 只建表、写公式，不改主脚本既有逻辑，也不写凭证。
 """
+from openpyxl.utils import get_column_letter
 from v7_tables import (
     F_TITLE, F_SEC, F_HDR, F_ITEM, F_SUM, F_NOTE, F_WARN,
     FILL_HDR, FILL_SEC, FILL_INPUT, FILL_SUM, FILL_CALC,
@@ -630,4 +631,164 @@ def build_v8b_tables(wb, ctx):
         c = ws.cell(r, 1, "· " + t)
         c.font, c.alignment = F_NOTE, LEFTW
         ws.row_dimensions[r].height = 32
+    return ws
+
+
+# ======================================================================
+# T15 十三周滚动资金预测
+# ======================================================================
+FP_FIRST, FP_LAST = 30, 42          # 13 周
+FP_TOT = 43
+
+
+def build_v8c_tables(wb, ctx):
+    """T15 十三周滚动资金预测：把应收/应付/工资/税费/费用摊到周，滚出现金缺口。
+
+    只算不写凭证；「其他流出」列留黄格给手工补大额事项（设备款、还款本金）。
+    """
+    TBF, TBL = ctx["TB_FIRST"], ctx["TB_LAST"]
+    TB_A = f"科目余额表!$A${TBF}:$A${TBL}"
+    TB_K = f"科目余额表!$K${TBF}:$K${TBL}"
+
+    ws = wb.create_sheet("资金预测13周")
+    _setup(ws, [6, 12, 12, 15, 13, 14, 14, 13, 13, 14, 14, 14, 14, 15, 14, 18])
+    _title(ws, "十三周滚动资金预测（T15）· 钱够不够花，提前八周知道", 16,
+           "★ 数据全部自动取：应收未核销按账龄摊回款、应付未核销按期摊付款、工资按月均摊到周、税费按「纳税申报日历」的申报期限所在周、"
+           "期间费用按「预算执行」月预算摊到周。「其他流出」是黄格，填设备款、还款本金这类一次性支出。")
+
+    _sec(ws, 3, "一、预测参数（黄格可改）", 16)
+    _hdr(ws, 4, ["参数", "", "", "取值", "说明"])
+    ws.merge_cells("A4:C4")
+    ws.merge_cells("E4:P4")
+    par = [
+        ("预测起始周（周一）", "=使用流程!$C$5-WEEKDAY(使用流程!$C$5,3)", "自动取本期起始日所在周的周一；改「使用流程」C5 即整体平移"),
+        ("期初可用现金", f'=SUMPRODUCT(((LEFT({TB_A},4)="1001")+(LEFT({TB_A},4)="1002"))*{TB_K})-使用流程!$C$8',
+         "＝库存现金＋银行存款－受限资金（使用流程 C8）；自动取，不用填"),
+        ("月工资总额（含个人社保公积金）", 0, "填最近一个月的实发工资合计（可参考「工资台账」P 列合计）；填 0 则不预测工资"),
+        ("最低现金安全线", 0, "低于这条线就标 ✘；一般填 1–2 个月固定支出，或填贷款合同要求的最低存款额"),
+        ("90 天内应收回款率", 0.9, "账龄 90 天内的应收，预计能收回的比例；保守可以填 0.7"),
+        ("90 天以上应收回款率", 0.5, "账龄超 90 天的应收，按经验打折；催不回来的就填 0，别自我安慰"),
+    ]
+    for i, (label, val, note) in enumerate(par):
+        r = 5 + i
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=3)
+        c = ws.cell(r, 1, label); c.font, c.alignment = F_ITEM, LEFT
+        cell = ws.cell(r, 4, val)
+        if isinstance(val, float):
+            cell.number_format, cell.alignment = "0.00%", CENTER
+            _input(ws, r, 4, "0.00%")
+        elif isinstance(val, int):
+            cell.number_format, cell.alignment = NUM, RIGHT
+            _input(ws, r, 4, NUM)
+        elif label.startswith("预测起始周"):
+            cell.number_format, cell.alignment = "yyyy-mm-dd", CENTER
+        else:
+            cell.number_format, cell.alignment = NUM, RIGHT
+        ws.merge_cells(start_row=r, start_column=5, end_row=r, end_column=16)
+        c = ws.cell(r, 5, note); c.font, c.alignment = F_NOTE, LEFTW
+        for cc in range(1, 17):
+            ws.cell(r, cc).border = B_ALL
+        ws.row_dimensions[r].height = 22
+
+    _sec(ws, 12, "二、数据来源小计（自动，勿改）", 16)
+    _hdr(ws, 13, ["项目", "", "", "金额", "说明"])
+    ws.merge_cells("A13:C13")
+    ws.merge_cells("E13:P13")
+    src = [
+        ("应收未核销 0-30 天", '=SUMIFS(应收台账!$F$5:$F$204,应收台账!$H$5:$H$204,"0-30 天")', "取「应收台账」未核销余额，按账龄分档"),
+        ("应收未核销 31-60 天", '=SUMIFS(应收台账!$F$5:$F$204,应收台账!$H$5:$H$204,"31-60 天")', ""),
+        ("应收未核销 61-90 天", '=SUMIFS(应收台账!$F$5:$F$204,应收台账!$H$5:$H$204,"61-90 天")', ""),
+        ("应收未核销 90 天以上", '=SUMIFS(应收台账!$F$5:$F$204,应收台账!$H$5:$H$204,"90 天以上")', "催不回来的部分，回款率请按实际调低"),
+        ("应收未核销合计", "=SUM($D$14:$D$17)", "应与「应收台账」未核销合计、科目余额表 1122 净额对得上"),
+        ("应付未核销 0-30 天", '=SUMIFS(应付台账!$F$5:$F$204,应付台账!$H$5:$H$204,"0-30 天")', "取「应付台账」未核销余额，按账龄分档"),
+        ("应付未核销 31-60 天", '=SUMIFS(应付台账!$F$5:$F$204,应付台账!$H$5:$H$204,"31-60 天")', ""),
+        ("应付未核销 61-90 天", '=SUMIFS(应付台账!$F$5:$F$204,应付台账!$H$5:$H$204,"61-90 天")', ""),
+        ("应付未核销 90 天以上", '=SUMIFS(应付台账!$F$5:$F$204,应付台账!$H$5:$H$204,"90 天以上")', "已逾期，压到前两周付，别拖成诉讼"),
+        ("应付未核销合计", "=SUM($D$19:$D$22)", "应与「应付台账」未核销合计、科目余额表 2202 对得上"),
+        ("月工资总额", "=$D$7", "从参数区带过来；周工资＝月工资÷4.33"),
+        ("月税费合计（期末未交）", "=SUM(税费台账!$F$5:$F$10)", "取「税费台账」期末未交；按申报期限所在周一次性支付"),
+        ("月期间费用预算", "=IF(SUM(预算执行!$C$5:$N$11)=0,0,SUM(预算执行!$C$5:$N$11)/12)", "取「预算执行」12 个月预算合计÷12；没填预算则为 0"),
+    ]
+    for i, (label, val, note) in enumerate(src):
+        r = 14 + i
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=3)
+        c = ws.cell(r, 1, label); c.font, c.alignment = F_ITEM, LEFT
+        c = ws.cell(r, 4, val); c.font, c.number_format, c.alignment = F_ITEM, NUM, RIGHT
+        ws.merge_cells(start_row=r, start_column=5, end_row=r, end_column=16)
+        c = ws.cell(r, 5, note); c.font, c.alignment = F_NOTE, LEFTW
+        for cc in range(1, 17):
+            ws.cell(r, cc).border = B_ALL
+            if cc == 4:
+                ws.cell(r, cc).fill = FILL_CALC
+        ws.row_dimensions[r].height = 20
+
+    _sec(ws, 28, "三、13 周滚动预测（每周一行，看 N 列现金余额）", 16)
+    _hdr(ws, 29, ["周次", "周起始", "周结束", "销售回款", "其他流入", "流入合计",
+                  "采购付款", "工资", "税费", "期间费用", "其他流出", "流出合计",
+                  "净流量", "期末现金", "安全线差额", "状态"])
+    for i in range(13):
+        r = FP_FIRST + i
+        s = i + 1
+        c = ws.cell(r, 1, f"W{s}"); c.font, c.alignment = F_ITEM, CENTER
+        c = ws.cell(r, 2, f"=$D$5+{i * 7}"); c.number_format, c.font, c.alignment = "yyyy-mm-dd", F_ITEM, CENTER
+        c = ws.cell(r, 3, f"=$B{r}+6"); c.number_format, c.font, c.alignment = "yyyy-mm-dd", F_ITEM, CENTER
+        # 销售回款：0-30 → W1-W2，31-60 → W3-W4，61-90 → W5-W6，90+ → W7-W13 均摊
+        c = ws.cell(r, 4, f'=$D$14*$D$9/2*(--OR({s}=1,{s}=2))'
+                          f'+$D$15*$D$9/2*(--OR({s}=3,{s}=4))'
+                          f'+$D$16*$D$9/2*(--OR({s}=5,{s}=6))'
+                          f'+$D$17*$D$10/7*(--({s}>=7))')
+        c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        c = ws.cell(r, 5, None); _input(ws, r, 5, NUM)
+        c = ws.cell(r, 6, f"=$D{r}+$E{r}"); c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        # 采购付款：0-30 与 90+ 压前两周，31-60 → W3，61-90 → W4
+        c = ws.cell(r, 7, f'=($D$19+$D$22)/2*(--OR({s}=1,{s}=2))'
+                          f'+$D$20*(--({s}=3))+$D$21*(--({s}=4))')
+        c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        c = ws.cell(r, 8, "=ROUND($D$24/4.33,2)"); c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        c = ws.cell(r, 9, f'=IF(COUNTIFS(纳税申报日历!$C$5:$C$15,">="&$B{r},纳税申报日历!$C$5:$C$15,"<="&$C{r})>0,$D$25,0)')
+        c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        c = ws.cell(r, 10, "=ROUND($D$26/4.33,2)"); c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        c = ws.cell(r, 11, None); _input(ws, r, 11, NUM)
+        c = ws.cell(r, 12, f"=SUM($G{r}:$K{r})"); c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        c = ws.cell(r, 13, f"=$F{r}-$L{r}"); c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        prev = "$D$6" if i == 0 else f"$N{r-1}"
+        c = ws.cell(r, 14, f"={prev}+$M{r}"); c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        c = ws.cell(r, 15, f"=$N{r}-$D$8"); c.number_format, c.font, c.alignment = NUM, F_ITEM, RIGHT
+        c = ws.cell(r, 16, f'=IF($D$6=0,"○ 先填货币资金",IF($O{r}<0,"✘ 缺口 "&TEXT(-$O{r},"#,##0.00"),"✔ 安全"))')
+        c.font, c.alignment = F_ITEM, LEFTW
+        for cc in range(1, 17):
+            ws.cell(r, cc).border = B_ALL
+            if cc in (6, 12, 13, 14, 15):
+                ws.cell(r, cc).fill = FILL_CALC
+        ws.row_dimensions[r].height = 21
+    _box(ws, FP_FIRST, FP_LAST, 1, 16)
+
+    # 合计行
+    r = FP_TOT
+    c = ws.cell(r, 1, "合计"); c.font, c.alignment = F_SUM, CENTER
+    ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=3)
+    for col in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+        L = get_column_letter(col)
+        c = ws.cell(r, col, f"=SUM({L}{FP_FIRST}:{L}{FP_LAST})")
+        c.number_format, c.font, c.alignment = NUM, F_SUM, RIGHT
+    c = ws.cell(r, 14, f"=$N${FP_LAST}"); c.number_format, c.font, c.alignment = NUM, F_SUM, RIGHT
+    c = ws.cell(r, 15, f"=$N${FP_LAST}-$D$8"); c.number_format, c.font, c.alignment = NUM, F_SUM, RIGHT
+    c = ws.cell(r, 16, f'=IF(COUNTIF($P${FP_FIRST}:$P${FP_LAST},"✘*")>0,'
+                       f'"✘ "&COUNTIF($P${FP_FIRST}:$P${FP_LAST},"✘*")&" 周缺口","✔ 13 周内不缺钱")')
+    c.font, c.alignment = F_SUM, LEFTW
+    for cc in range(1, 17):
+        ws.cell(r, cc).border = B_SUM
+        ws.cell(r, cc).fill = FILL_SUM
+
+    _sec(ws, 45, "四、怎么读这张表（三句话）", 16)
+    tips = [
+        "先看 P 列有没有「✘ 缺口」。第一个 ✘ 出现的周，就是你需要提前安排钱（催回款、延期付款、还是去借）的那一周——不是等到那一周才去找。",
+        "再看 M 列净流量：连续几周为负，说明经营本身在失血，不是时点问题。这时候调「90 天内应收回款率」没用，得看毛利和费用。",
+        "O 列是安全线差额。安全线不是 0，是你自己定的「低于这个数就睡不着」的金额；把大额一次性支出（设备款、还款本金）填在 K 列，别让它突然出现。",
+    ]
+    for i, t in enumerate(tips):
+        r = 46 + i
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=16)
+        c = ws.cell(r, 1, "· " + t); c.font, c.alignment = F_NOTE, LEFTW
+        ws.row_dimensions[r].height = 30
     return ws
