@@ -449,3 +449,185 @@ def build_v8_tables(wb, ctx):
     ws.freeze_panes = "A5"
 
     return created
+
+
+# ======================================================================
+# T16 期末结转助手
+# ======================================================================
+CG_FIRST, CG_LAST = 14, 20          # 7 个结转步骤
+CG_CHK_FIRST, CG_CHK_LAST = 24, 29  # 结转结果校验区
+
+
+def build_v8b_tables(wb, ctx):
+    """T16 期末结转助手：只出金额建议与顺序校验，不生成结转凭证。
+
+    为什么不生成：本账套「利润表」按损益类科目【本期净发生】取数，
+    若在账内做结转损益凭证（收入/费用对冲进 4103），净发生会被对冲成 0，
+    利润表随即变空。所以结转损益这一步只做体检，实际跨年结转走
+    「年度衔接表」把上年损益净发生转成 4104 期初。
+    """
+    TBF, TBL = ctx["TB_FIRST"], ctx["TB_LAST"]
+    TB_A = f"科目余额表!$A${TBF}:$A${TBL}"
+    TB_D = f"科目余额表!$D${TBF}:$D${TBL}"
+    TB_E = f"科目余额表!$E${TBF}:$E${TBL}"
+    TB_F = f"科目余额表!$F${TBF}:$F${TBL}"
+    TB_I = f"科目余额表!$I${TBF}:$I${TBL}"
+    TB_J = f"科目余额表!$J${TBF}:$J${TBL}"
+    TB_K = f"科目余额表!$K${TBF}:$K${TBL}"
+
+    ws = wb.create_sheet("期末结转助手")
+    _setup(ws, [6, 34, 16, 16, 14, 20, 24, 26, 54])
+    _title(ws, "期末结转助手（T16）· 计提体检 + 顺序校验，不生成结转凭证", 9,
+           "★ 顺序：① 结转成本 → ② 计提折旧 → ③ 计提摊销 → ④ 计提附加税费 → ⑤ 计提所得税 → ⑥ 结转损益 → ⑦ 年末结转未分配利润。"
+           "「应处理」是本表算的金额，「已处理」取账上实际发生，差额为 0 才算做完。黄格可改，绿格自动。")
+
+    _sec(ws, 4, "一、结转参数（黄格可改）", 9)
+    _hdr(ws, 5, ["参数", "", "取值", "说明"])
+    ws.merge_cells("A5:B5")
+    ws.merge_cells("D5:I5")
+    par = [
+        ("结转期间", "=使用流程!$C$10", "取「使用流程」C10，与科目余额表同口径"),
+        ("结转日期", "=使用流程!$C$6", "取账套截止日；季度/年度结转时在「使用流程」改截止日"),
+        ("企业所得税率", 0.25, "一般 25%；小型微利企业优惠属公告层，请自行确认后改此格"),
+        ("无形资产月摊销额", 0, "无无形资产就留 0；有则按摊余价值÷剩余月数手工填"),
+        ("是否做年末结转", "否", "年末（12 月）结账时改「是」，⑥⑦ 两步才参与校验"),
+    ]
+    for i, (label, val, note) in enumerate(par):
+        r = 6 + i
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=2)
+        c = ws.cell(r, 1, label); c.font, c.alignment = F_ITEM, LEFT
+        cell = ws.cell(r, 3, val)
+        if isinstance(val, (int, float)):
+            cell.number_format = "0.00%" if label.endswith("率") else NUM
+            _input(ws, r, 3, cell.number_format)
+        else:
+            cell.alignment = CENTER
+            if label == "是否做年末结转":
+                _input(ws, r, 3)
+        ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=9)
+        c = ws.cell(r, 4, note); c.font, c.alignment = F_NOTE, LEFTW
+        for cc in range(1, 10):
+            ws.cell(r, cc).border = B_ALL
+        ws.row_dimensions[r].height = 22
+    _dv(ws, "C10", ["是", "否"])
+
+    _sec(ws, 12, "二、结转步骤与金额建议（应处理 vs 账上已处理）", 9)
+    _hdr(ws, 13, ["序", "结转步骤", "应处理金额", "已处理金额", "差额", "状态", "建议借方", "建议贷方", "说明"])
+
+    steps = [
+        ("①", "结转销售成本（存货 → 营业成本）",
+         "=IF(存货台账!$J$105=0,0,存货台账!$J$105)",
+         f'=SUMPRODUCT(({TB_F}="营业成本")*{TB_I})',
+         "5401 主营业务成本", "1405 库存商品 / 1403 原材料",
+         "金额取「存货台账」出库成本合计；账上已按台账金额入账则差额为 0", True),
+        ("②", "计提固定资产折旧",
+         '=SUMIFS(固定资产卡片!$H$5:$H$54,固定资产卡片!$N$5:$N$54,"在用")',
+         f'=SUMIFS({TB_I},{TB_A},"6603")',
+         "6603 管理费用-折旧", "1602 累计折旧",
+         "月折旧额由「固定资产卡片」直线法算出；已提满的资产不再计提", True),
+        ("③", "计提无形资产摊销",
+         "=$C$9",
+         f'=SUMIFS({TB_I},{TB_A},"6604")',
+         "6604 管理费用-摊销", "1702 累计摊销",
+         "摊销年限与方法在「科目表」备注里说明；本表按你填的月摊销额比对", True),
+        ("④", "计提附加税费（城建税 + 教育费附加）",
+         "=增值税测算!$C$45",
+         f'=SUMIFS({TB_J},{TB_A},"2221.11")',
+         "6403 税金及附加-城建税", "2221.11 应交税费-应交城建税",
+         "金额取「增值税测算」附加税费合计；费率在增值税测算 B7:B9 改", True),
+        ("⑤", "计提企业所得税",
+         "=MAX(0,利润表!$C$23)*$C$8",
+         f'=SUMIFS({TB_I},{TB_A},"6801")',
+         "6801 所得税费用", "2221.21 应交税费-应交所得税",
+         "按利润总额×税率粗算，不做纳税调整；有税会差异时以申报表为准", True),
+        ("⑥", "结转损益（收入 / 费用 → 本年利润）",
+         "=报表取数!$E$61",
+         "—",
+         "4103 本年利润", "全部损益类科目",
+         "★ 本表不生成此凭证：利润表按损益净发生取数，账内做结转会把利润表对冲成 0。实际结转走「年度衔接表」", False),
+        ("⑦", "年末结转本年利润 → 未分配利润",
+         f'=IF($C$10="是",SUMIFS({TB_K},{TB_A},"4103"),0)',
+         f'=SUMIFS({TB_J},{TB_A},"4104")',
+         "4103 本年利润", "4104 利润分配-未分配利润",
+         "仅 12 月结账时做；金额取 4103 期末余额，转入 4104 后 4103 应归零", False),
+    ]
+    for i, (no, name, cval, dval, gtxt, htxt, note, auto) in enumerate(steps):
+        r = CG_FIRST + i
+        c = ws.cell(r, 1, no); c.font, c.alignment = F_ITEM, CENTER
+        c = ws.cell(r, 2, name); c.font, c.alignment = F_ITEM, LEFTW
+        c = ws.cell(r, 3, cval); c.font, c.number_format = F_ITEM, NUM
+        c.alignment = RIGHT
+        if auto:
+            c = ws.cell(r, 4, dval); c.font, c.number_format = F_ITEM, NUM
+            c.alignment = RIGHT
+            c = ws.cell(r, 5, f"=$C{r}-$D{r}"); c.number_format = NUM
+            c.font, c.alignment = F_ITEM, RIGHT
+            ws.cell(r, 6, f'=IF(AND(ROUND($C{r},2)=0,ROUND($D{r},2)=0),"○ 本期无此项",'
+                          f'IF(ABS($E{r})<0.005,"✔ 已处理",IF(ROUND($D{r},2)=0,"○ 待处理",'
+                          f'"✘ 差 "&TEXT($E{r},"#,##0.00"))))')
+        else:
+            c = ws.cell(r, 4, dval); c.alignment = CENTER
+            c = ws.cell(r, 5, "—"); c.alignment = CENTER
+            ws.cell(r, 6, '=IF($C$10="否","○ 年末结转时处理","○ 见「年度衔接表」")')
+        ws.cell(r, 6).font = F_ITEM
+        ws.cell(r, 6).alignment = LEFTW
+        ws.cell(r, 7, gtxt).font = F_ITEM
+        ws.cell(r, 8, htxt).font = F_ITEM
+        c = ws.cell(r, 9, note); c.font, c.alignment = F_NOTE, LEFTW
+        for cc in range(1, 10):
+            ws.cell(r, cc).border = B_ALL
+            if cc in (3, 5):
+                ws.cell(r, cc).fill = FILL_CALC
+            if cc == 4 and auto:
+                ws.cell(r, cc).fill = FILL_CALC
+        ws.row_dimensions[r].height = 34
+    _box(ws, CG_FIRST, CG_LAST, 1, 9)
+
+    _sec(ws, 22, "三、结转结果校验", 9)
+    _hdr(ws, 23, ["校验项目", "", "金额 / 结论", "说明"])
+    ws.merge_cells("A23:B23")
+    ws.merge_cells("D23:I23")
+    checks = [
+        ("本期净利润（利润表）", "=利润表!$C$25", "利润表 C25：收入−成本−费用−所得税"),
+        ("损益类净发生合计（取数表）", "=报表取数!$E$61", "全部损益类科目本期净发生之和，两个口径必须相等"),
+        ("差额", "=$C$24-$C$25", "不为 0 说明利润表与科目余额表口径不一致，先查凭证"),
+        ("损益类科目期末余额（贷−借）",
+         f'=SUMPRODUCT(({TB_E}="利润表")*({TB_D}="贷")*{TB_K})-SUMPRODUCT(({TB_E}="利润表")*({TB_D}="借")*{TB_K})',
+         "★ 不做结转时应等于本期净利润；若手工做过结转、损益已被对冲，这里会变成 0——这正是本表不生成结转的原因"),
+        ("4103 本年利润余额", f'=SUMIFS({TB_K},{TB_A},"4103")',
+         "年末把 4103 转入 4104 后应为 0；不为 0 说明年度结转未做完"),
+        ("顺序校验", '=IF(COUNTIF($F$14:$F$18,"✘*")>0,"✘ 有计提差额未处理","✔ 计提步骤无金额冲突")',
+         "先处理 ①–⑤ 的 ✘ 差额，再去做 ⑥⑦；顺序错了后面全部白做"),
+    ]
+    for i, (label, val, note) in enumerate(checks):
+        r = CG_CHK_FIRST + i
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=2)
+        c = ws.cell(r, 1, label); c.font, c.alignment = F_ITEM, LEFT
+        c = ws.cell(r, 3, val); c.font = F_ITEM
+        if isinstance(val, str) and val.startswith("=") and "COUNTIF" not in val:
+            c.number_format = NUM
+            c.alignment = RIGHT
+        else:
+            c.alignment = LEFTW
+        ws.merge_cells(start_row=r, start_column=4, end_row=r, end_column=9)
+        c = ws.cell(r, 4, note); c.font, c.alignment = F_NOTE, LEFTW
+        for cc in range(1, 10):
+            ws.cell(r, cc).border = B_ALL
+        ws.row_dimensions[r].height = 24
+    _box(ws, CG_CHK_FIRST, CG_CHK_LAST, 1, 9)
+
+    _sec(ws, 31, "四、为什么这里不生成结转凭证（重要，别跳过）", 9)
+    notes = [
+        "本账套「利润表」的口径是：每个项目＝该类损益科目的【本期净发生】。这是硬设定，好处是不做期末结转也能直接出表。",
+        "代价是：如果你在「凭证分录」里做「结转损益」凭证（借收入、贷费用、差额进 4103 本年利润），损益科目的净发生会被自己对冲成 0，"
+        "利润表当场变空，资产负债表未分配利润也跟着错。所以本表只出体检结果，不生成这两类凭证。",
+        "跨年怎么办：用「年度衔接表」。它把上年损益净发生转成 4104 未分配利润的期初，新一年账套里 4103 从 0 开始——既保住利润表口径，也完成结转。",
+        "记住顺序：①成本 → ②折旧 → ③摊销 → ④附加 → ⑤所得税，五步全做完、差额都为 0，才去动年末衔接。步子颠倒，后面全部要重做。",
+    ]
+    for i, t in enumerate(notes):
+        r = 32 + i
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=9)
+        c = ws.cell(r, 1, "· " + t)
+        c.font, c.alignment = F_NOTE, LEFTW
+        ws.row_dimensions[r].height = 32
+    return ws
