@@ -2826,7 +2826,7 @@ def apply_phase_one(wb):
         for j, s in enumerate(sheets):
             cc = 1 + (j % 3) * 2
             row = rr + j // 3
-            link_formula = "'#\\'" + s + "\\'!A1'"
+            link_formula = "#" + s + "!A1"
             c = dash.cell(row=row, column=cc, value=f'=HYPERLINK("{link_formula}","{s}")')
             c.font = Font(name="微软雅黑", size=10, color="0563C1", underline="single")
             box(dash, row, row, cc, cc + 1)
