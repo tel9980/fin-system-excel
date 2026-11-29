@@ -2898,11 +2898,82 @@ def apply_phase_one(wb):
             if r1 <= row <= r2 and c1 <= col <= c2:
                 return True
         return False
+    # C0-3 每个分页顶部「⌂ 返回主页」按钮
+    def add_home_links(wb, only=None):
+        """除首页外每张表顶部放一个返回导航仪表盘的超链接，位置按该表布局自动避让。"""
+        from openpyxl.utils import column_index_from_string
+        chosen = {}
+        for ws in wb.worksheets:
+            if ws.title == "导航仪表盘":
+                continue
+            if only and ws.title not in only:
+                continue
+            covered = set()
+            for m in ws.merged_cells.ranges:
+                if m.min_row <= 3:
+                    for rr in range(m.min_row, min(m.max_row, 3) + 1):
+                        for cc in range(m.min_col, m.max_col + 1):
+                            covered.add((rr, cc))
+            pmax = 0
+            if ws.print_area:
+                ref = str(ws.print_area)
+                if "!" in ref:
+                    ref = ref.split("!", 1)[1]
+                end = ref.replace("'", "").split(",")[-1].split(":")[-1]
+                letters = "".join(ch for ch in end if ch.isalpha())
+                if letters:
+                    try:
+                        pmax = column_index_from_string(letters)
+                    except Exception:
+                        pmax = 0
+            def free(r, c):
+                return (r, c) not in covered and ws.cell(r, c).value in (None, "")
+            pick = None
+            if pmax:                      # 有打印区域的表：放到区域右侧，避免打印出按钮
+                for r in (3, 2, 4):
+                    if free(r, pmax + 1):
+                        pick = (r, pmax + 1)
+                        break
+            def effw(c):                  # 列宽（字符数），未设置按默认 8.43
+                w = ws.column_dimensions[get_column_letter(c)].width
+                return w if w else 8.43
+            if pick is None:              # 其余：标题下方最左侧、且列宽够放按钮的空位
+                cand = [(r, c) for r in (3, 2)
+                        for c in range(1, ws.max_column + 1) if free(r, c)]
+                if cand:
+                    wide = [q for q in cand if effw(q[1]) >= 11]
+                    pick = wide[0] if wide else max(cand, key=lambda q: effw(q[1]))
+            if pick is None:
+                for r in (3, 2):
+                    for c in range(ws.max_column + 1, ws.max_column + 4):
+                        if free(r, c):
+                            pick = (r, c)
+                            break
+                    if pick:
+                        break
+            if not pick:
+                continue
+            r, c = pick
+            cell = ws.cell(r, c, value='=HYPERLINK("#导航仪表盘!A1","\u2190 返回主页")')
+            cell.font = Font(name="微软雅黑", size=9, bold=True, color="1F4E79")
+            cell.fill = PatternFill("solid", fgColor="DDEBF7")
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = Border(left=Side(style="thin", color="8EA9DB"),
+                                 right=Side(style="thin", color="8EA9DB"),
+                                 top=Side(style="thin", color="8EA9DB"),
+                                 bottom=Side(style="thin", color="8EA9DB"))
+            chosen[(ws.title, cell.coordinate)] = True
+        return chosen
+    HOME_CELLS = add_home_links(wb)
+
     for ws in wb.worksheets:
         if ws.title in ("导航仪表盘",):
             continue
         for row in ws.iter_rows():
             for cell in row:
+                if (ws.title, cell.coordinate) in HOME_CELLS:
+                    cell.protection = Protection(locked=False, hidden=False)
+                    continue
                 is_formula = isinstance(cell.value, str) and cell.value.startswith("=")
                 editable = (not is_formula) and in_ranges(ws.title, cell.row, cell.column)
                 cell.protection = Protection(locked=not editable, hidden=is_formula)
@@ -2965,6 +3036,7 @@ def apply_phase_one(wb):
         ("工作表保护", "保护已启用：仅黄色输入格可编辑，绿色公式格已锁定并隐藏公式。如需调整结构，请在副本上取消保护。"),
         ("容量上限", "凭证分录默认 800 行，顶部实时显示余量；接近上限时请先归档再换下一年文件。上限可在 C12 调整。"),
         ("v7 高效台账", "凭证生成器/工资台账/固定资产卡片/发票台账/报销台账/日记账/预算执行/往来对账单/催款清单/纳税申报日历共 10 张表：只算数+出凭证建议，不直接写凭证。"),
+        ("导航", "每张表顶部都有「← 返回主页」按钮，点一下回到导航仪表盘；按钮不进打印区，不影响出表。"),
         ("边界", "本系统不做多账套、跨文件实时链接、字段级审计日志、实时银行接口与自动申报。详见 v5/v6/v7 优化方案说明。"),
     ]
     rr = 4
@@ -2978,6 +3050,7 @@ def apply_phase_one(wb):
         rm.row_dimensions[rr].height = 34
         rr += 1
     rm.freeze_panes = "A4"
+    add_home_links(wb, only=("日常任务清单", "README"))
 
 
 build_v7_tables(wb, {
