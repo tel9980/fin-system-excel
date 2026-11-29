@@ -315,3 +315,41 @@ for i, rec in enumerate([
 
 wb.save(DST)
 print("saved:", DST, "vouchers:", len(V))
+
+# ============================================================ v7 高效台账演示数据
+# 凭证生成器：一笔销售含税示例
+cg = wb["凭证生成器"]
+cg["C5"] = "销售含税"; cg["E5"] = "客户丙"; cg["G5"] = "INV-DEMO-001"
+cg["C6"] = 100000; cg["E6"] = 0.13
+cg["C7"] = "销售商品"; cg["E7"] = "销售客户丙（演示）"; cg["G7"] = dt.date(2026,5,20)
+# 工资台账：一名员工两个月
+pay = wb["工资台账"]
+for i, (nm, mo, gross, si, hf, sp) in enumerate([
+    ("张三", 1, 12000, 1200, 800, 1000),
+    ("张三", 2, 12000, 1200, 800, 1000),
+], start=17):
+    for col, v in zip("ABCDEF", (nm, mo, gross, si, hf, sp)):
+        pay[f"{col}{i}"] = v
+# 固定资产卡片：一项资产
+fa = wb["固定资产卡片"]
+for col, v in zip("ABCDEFG", ("FA-001", "办公电脑", "电子设备", dt.date(2026,1,1), 12000, 0.05, 3)):
+    fa[f"{col}5"] = v
+# 发票台账：一张销项发票
+inv = wb["发票台账"]
+for col, v in zip("ABCDEFG", ("INV-DEMO-001", dt.date(2026,5,20), "销项", "客户丙", "销售商品", 100000, 0.13)):
+    inv[f"{col}5"] = v
+# 报销台账：一张报销单
+ex = wb["报销台账"]
+for col, v in zip("ABCDEFGHI", ("EXP-001", dt.date(2026,6,1), "张三", "差旅费", 2000, "INV-EXP-001", "通过", dt.date(2026,6,5), "已付")):
+    ex[f"{col}5"] = v
+# 日记账：两笔
+jr = wb["日记账"]
+jr["B206"] = "1002"; jr["E206"] = 10000
+jr["A5"], jr["B5"], jr["C5"], jr["D5"], jr["E5"] = dt.date(2026,1,10), "1002", "记-ZZ-001", "期初注资", 10000
+jr["A6"], jr["B6"], jr["C6"], jr["D6"], jr["F6"] = dt.date(2026,1,15), "1002", "记-ZZ-002", "办公费", 500
+# 纳税申报日历：一条
+dc = wb["纳税申报日历"]
+for col, v in zip("ABCDE", ("增值税", dt.date(2026,5,1), dt.date(2026,6,15), "已报", dt.date(2026,5,31))):
+    dc[f"{col}5"] = v
+wb.save(DST)
+print("saved v7 demo data")
